@@ -1,4 +1,4 @@
-import { generate, type GenerateInput } from "../lib/pipeline";
+import { generate, type GenerateInput } from "../lib/pipeline copy";
 
 /**
  * A thin stand-in for the POST /api/content/generate route handler. It exists to
