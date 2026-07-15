@@ -10,8 +10,13 @@ import truncated from "../fixtures/deck.truncated.json";
  * - "truncate-once"       -> the FIRST call returns a response cut off mid-JSON
  *                            (as if the stream dropped); later calls return full.
  * - "transient-429-twice" -> the first TWO calls throw a 429; the third succeeds.
+ * - "always-429"          -> every call throws a 429.
  */
-export type MockBehavior = "ok" | "truncate-once" | "transient-429-twice";
+export type MockBehavior =
+  | "ok"
+  | "truncate-once"
+  | "transient-429-twice"
+  | "always-429";
 
 export interface MockState {
   calls: number;
@@ -26,6 +31,12 @@ export async function mockStream(
   state: MockState,
 ): Promise<string> {
   state.calls += 1;
+
+  if (behavior === "always-429") {
+    const err: TransientError = new Error("Rate limited (429)");
+    err.status = 429;
+    throw err;
+  }
 
   if (behavior === "transient-429-twice" && state.calls <= 2) {
     const err: TransientError = new Error("Rate limited (429)");

@@ -1,5 +1,10 @@
 import { extractJson } from "./extract-json";
-import { mockStream, type MockBehavior, type MockState } from "./anthropic-mock";
+import {
+  mockStream,
+  type MockBehavior,
+  type MockState,
+  type TransientError,
+} from "./anthropic-mock";
 
 export interface GenerateInput {
   /** Drives the mock streaming client (see anthropic-mock.ts). */
@@ -16,6 +21,20 @@ export interface GenerateResult {
 }
 
 const MAX_REVISIONS = 3;
+const MAX_MODEL_ATTEMPTS = 3;
+
+function isRetriableModelError(error: unknown): boolean {
+  if (error instanceof SyntaxError) {
+    return true;
+  }
+
+  if (error instanceof Error && error.message === "No fenced JSON block found") {
+    return true;
+  }
+
+  const transient = error as TransientError;
+  return transient?.status === 429;
+}
 
 /**
  * Runs one content-generation pass: stream a draft, extract it, revise until it
@@ -29,20 +48,43 @@ export async function generate(input: GenerateInput): Promise<GenerateResult> {
   const state: MockState = { calls: 0 };
 
   // The model call can fail transiently (rate limits) or return a truncated
-  // stream. Right now a single hiccup takes down the whole run.
-  const text = await mockStream(input.behavior, state);
-  extractJson(text);
-
-  // Revise until the draft passes review.
-  let attempt = 0;
-  while (!input.reviewPasses(attempt) && attempt < 50) {
-    attempt += 1;
+  // stream. Retry a few times before surfacing an error.
+  for (
+    let modelAttempt = 1;
+    modelAttempt <= MAX_MODEL_ATTEMPTS;
+    modelAttempt += 1
+  ) {
+    try {
+      const text = await mockStream(input.behavior, state);
+      extractJson(text);
+      break;
+    } catch (error) {
+      const outOfAttempts = modelAttempt === MAX_MODEL_ATTEMPTS;
+      if (!isRetriableModelError(error) || outOfAttempts) {
+        return { status: "error", attempts: 0 };
+      }
+    }
   }
 
-  // Kick off the next stage and return.
-  void input.advanceToNextStage().catch(() => {
-    /* ignored */
-  });
+  // Revise until the draft passes review, with a hard cap.
+  let attempt = 0;
+  let reviewPassed = input.reviewPasses(attempt);
+
+  while (!reviewPassed && attempt < MAX_REVISIONS) {
+    attempt += 1;
+    reviewPassed = input.reviewPasses(attempt);
+  }
+
+  if (!reviewPassed) {
+    return { status: "error", attempts: attempt };
+  }
+
+  // Hand-off failures must surface so stalled runs are visible.
+  try {
+    await input.advanceToNextStage();
+  } catch {
+    return { status: "error", attempts: attempt };
+  }
 
   return { status: "ok", attempts: attempt };
 }
